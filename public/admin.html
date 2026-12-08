@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Attendance Admin</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:480px;margin:30px auto;padding:0 14px}
+  input,button{width:100%;padding:11px;margin:6px 0;box-sizing:border-box;font-size:16px}
+  button{cursor:pointer}
+  #qr{display:flex;justify-content:center;margin:16px 0}
+  .msg{color:#b00020;min-height:1.2em}
+  [hidden]{display:none!important}
+</style>
+<script src="config.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body>
+
+<section id="login">
+  <h2>Admin login</h2>
+  <input id="pw" type="password" placeholder="Admin password">
+  <button onclick="login()">Login</button>
+  <p class="msg" id="loginMsg"></p>
+</section>
+
+<section id="panel" hidden>
+  <h2>Start attendance session</h2>
+  <label>Duration (minutes)</label><input id="dur" type="number" value="20">
+  <label>Classroom latitude</label><input id="lat">
+  <label>Classroom longitude</label><input id="lng">
+  <label>Allowed radius (meters)</label><input id="rad" type="number" value="100">
+  <button onclick="useMe()">Use my current location</button>
+  <button onclick="startSession()">Start session</button>
+  <p class="msg" id="startMsg"></p>
+  <hr>
+  <h3>Download Excel</h3>
+  <input id="day" type="date">
+  <button onclick="download()">Download .xlsx</button>
+  <p class="msg" id="dlMsg"></p>
+</section>
+
+<section id="session" hidden style="text-align:center">
+  <h2>Scan to mark attendance</h2>
+  <div id="qr"></div>
+  <h3 id="left"></h3>
+  <button onclick="location.reload()">Back</button>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let pw = sessionStorage.getItem("pw") || "";
+
+function show(id) {
+  for (const s of ["login", "panel", "session"]) $(s).hidden = s !== id;
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(API + path, {
+    ...opts,
+    headers: { "Content-Type": "application/json", "x-admin-password": pw },
+  });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) { sessionStorage.removeItem("pw"); show("login"); throw new Error("Wrong password"); }
+  if (!r.ok) throw new Error(d.message || "Request failed");
+  return d;
+}
+
+async function login() {
+  pw = $("pw").value;
+  try { await api("/ping"); sessionStorage.setItem("pw", pw); show("panel"); }
+  catch (e) { $("loginMsg").textContent = e.message; }
+}
+
+function useMe() {
+  navigator.geolocation.getCurrentPosition(
+    (p) => { $("lat").value = p.coords.latitude; $("lng").value = p.coords.longitude; },
+    (e) => alert("Location error: " + e.message),
+    { enableHighAccuracy: true, timeout: 15000 },
+  );
+}
+
+let qrObj, timers = [];
+async function startSession() {
+  $("startMsg").textContent = "";
+  try {
+    const d = await api("/start", { method: "POST", body: JSON.stringify({
+      minutes: +$("dur").value, lat: +$("lat").value, lng: +$("lng").value, radius: +$("rad").value,
+    })});
+    show("session");
+    runSession(d.id, d.endTs);
+  } catch (e) { $("startMsg").textContent = e.message; }
+}
+
+function runSession(sid, endTs) {
+  async function refresh() {
+    try {
+      const d = await api("/qr?id=" + sid);
+      const text = `${location.origin}/attend.html?s=${sid}&t=${d.token}`;
+      if (!qrObj) qrObj = new QRCode($("qr"), { text, width: 300, height: 300 });
+      else qrObj.makeCode(text);
+    } catch (e) { $("left").textContent = e.message; }
+  }
+  refresh();
+  timers.push(setInterval(refresh, 20000));          // new QR every 20 s
+  timers.push(setInterval(() => {
+    const s = Math.max(0, endTs - Math.floor(Date.now() / 1000));
+    $("left").textContent = s > 0 ? `Closes in ${Math.floor(s / 60)}m ${s % 60}s` : "Session closed";
+    if (s === 0) timers.forEach(clearInterval);
+  }, 1000));
+}
+
+async function download() {
+  $("dlMsg").textContent = "";
+  const day = $("day").value;
+  try {
+    const d = await api("/export?date=" + day);
+    if (!d.rows.length) { $("dlMsg").textContent = "No attendance recorded for " + day; return; }
+    const rows = d.rows.map((r) => ({
+      Name: r.name,
+      Time: new Date(r.marked_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+      Latitude: r.lat,
+      Longitude: r.lng,
+      "Distance (m)": Math.round(r.distance),
+      "Device ID": r.device_id,
+      Session: r.session_id,
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws["!cols"] = [{ wch: 24 }, { wch: 22 }, { wch: 12 }, { wch: 12 }, { wch: 13 }, { wch: 38 }, { wch: 9 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Attendance");
+    XLSX.writeFile(wb, `attendance-${day}.xlsx`);
+  } catch (e) { $("dlMsg").textContent = e.message; }
+}
+
+$("day").value = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+$("pw").addEventListener("keydown", (e) => { if (e.key === "Enter") login(); });
+if (pw) api("/ping").then(() => show("panel")).catch(() => show("login")); else show("login");
+</script>
+</body>
+</html>

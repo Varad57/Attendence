@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mark Attendance</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:420px;margin:40px auto;padding:0 14px}
+  input,button{width:100%;padding:12px;margin:8px 0;box-sizing:border-box;font-size:16px}
+  button{cursor:pointer}
+</style>
+<script src="config.js"></script>
+</head>
+<body>
+<h2>Mark Attendance</h2>
+<input id="name" placeholder="Your full name" autocomplete="name">
+<button id="btn" onclick="mark()">Mark me present</button>
+<p id="out"></p>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+// one ID per browser, remembered on this device
+let did = localStorage.getItem("did");
+if (!did) { did = crypto.randomUUID(); localStorage.setItem("did", did); }
+
+const q = new URLSearchParams(location.search);
+
+function mark() {
+  const name = $("name").value.trim();
+  if (!name) { $("out").textContent = "Enter your name"; return; }
+  if (!q.get("s") || !q.get("t")) { $("out").textContent = "Please scan the QR code again."; return; }
+  $("btn").disabled = true;
+  $("out").textContent = "Getting your location...";
+  navigator.geolocation.getCurrentPosition(
+    async (p) => {
+      try {
+        const r = await fetch(API + "/mark", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId: +q.get("s"), token: q.get("t"), name, deviceId: did,
+            lat: p.coords.latitude, lng: p.coords.longitude,
+          }),
+        });
+        $("out").textContent = (await r.json()).message;
+      } catch (e) {
+        $("out").textContent = "Network error, try again.";
+      }
+      $("btn").disabled = false;
+    },
+    (e) => { $("out").textContent = "Location is required: " + e.message; $("btn").disabled = false; },
+    { enableHighAccuracy: true, timeout: 15000 },
+  );
+}
+</script>
+</body>
+</html>
